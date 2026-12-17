@@ -15,20 +15,22 @@ Extended checks:
   - --redirect-chain : follow redirects, inspect each hop
 """
 
-import sys
+import argparse
 import json
 import re
-import urllib.request
+import ssl
+import sys
 import urllib.error
 import urllib.parse
-import ssl
-import argparse
-from dataclasses import dataclass, field
-from typing import Optional
+import urllib.request
+from dataclasses import dataclass
 
 REQUIRED_HEADERS = {
     "Strict-Transport-Security": {
-        "check": lambda v: "max-age=" in v and int(v.split("max-age=")[1].split(";")[0].strip()) >= 31536000,
+        "check": lambda v: (
+            "max-age=" in v
+            and int(v.split("max-age=")[1].split(";")[0].strip()) >= 31536000
+        ),
         "hint": "max-age must be >= 31536000 (1 year). Add includeSubDomains.",
         "severity": "HIGH",
     },
@@ -48,9 +50,14 @@ REQUIRED_HEADERS = {
         "severity": "MEDIUM",
     },
     "Referrer-Policy": {
-        "check": lambda v: v.lower() in (
-            "no-referrer", "no-referrer-when-downgrade",
-            "strict-origin", "strict-origin-when-cross-origin",
+        "check": lambda v: (
+            v.lower()
+            in (
+                "no-referrer",
+                "no-referrer-when-downgrade",
+                "strict-origin",
+                "strict-origin-when-cross-origin",
+            )
         ),
         "hint": "Recommended: strict-origin-when-cross-origin",
         "severity": "LOW",
@@ -88,16 +95,16 @@ VERSION_LEAK_HEADERS = [
 ]
 
 # Regex that suggests a version string inside a header value
-VERSION_PATTERN = re.compile(r'\d+\.\d+', re.IGNORECASE)
+VERSION_PATTERN = re.compile(r"\d+\.\d+", re.IGNORECASE)
 
 SEVERITY_ORDER = {"HIGH": 0, "MEDIUM": 1, "LOW": 2, "INFO": 3, "OK": 4}
 SEVERITY_COLOR = {
-    "HIGH":   "\033[91m",  # red
+    "HIGH": "\033[91m",  # red
     "MEDIUM": "\033[93m",  # yellow
-    "LOW":    "\033[94m",  # blue
-    "INFO":   "\033[90m",  # grey
-    "OK":     "\033[92m",  # green
-    "RESET":  "\033[0m",
+    "LOW": "\033[94m",  # blue
+    "INFO": "\033[90m",  # grey
+    "OK": "\033[92m",  # green
+    "RESET": "\033[0m",
 }
 
 
@@ -105,14 +112,15 @@ SEVERITY_COLOR = {
 class Finding:
     header: str
     severity: str
-    status: str   # MISSING | BAD_VALUE | EXPOSED | PRESENT | FLAGGED
-    value: Optional[str] = None
+    status: str  # MISSING | BAD_VALUE | EXPOSED | PRESENT | FLAGGED
+    value: str | None = None
     hint: str = ""
 
 
 # ---------------------------------------------------------------------------
 # Low-level HTTP helpers
 # ---------------------------------------------------------------------------
+
 
 def _make_ssl_ctx() -> ssl.SSLContext:
     ctx = ssl.create_default_context()
@@ -121,8 +129,9 @@ def _make_ssl_ctx() -> ssl.SSLContext:
     return ctx
 
 
-def fetch_headers(url: str, timeout: int = 10,
-                  extra_headers: Optional[dict] = None) -> dict:
+def fetch_headers(
+    url: str, timeout: int = 10, extra_headers: dict | None = None
+) -> dict:
     """Return response headers as a plain dict (case-preserved keys)."""
     ctx = _make_ssl_ctx()
     req = urllib.request.Request(url, method="HEAD")
@@ -137,8 +146,9 @@ def fetch_headers(url: str, timeout: int = 10,
         return dict(e.headers)
 
 
-def fetch_headers_no_redirect(url: str, timeout: int = 10,
-                               extra_headers: Optional[dict] = None) -> tuple[int, str, dict]:
+def fetch_headers_no_redirect(
+    url: str, timeout: int = 10, extra_headers: dict | None = None
+) -> tuple[int, str, dict]:
     """Return (status_code, final_url, headers) without following redirects."""
     ctx = _make_ssl_ctx()
     opener = urllib.request.build_opener(
@@ -160,6 +170,7 @@ def fetch_headers_no_redirect(url: str, timeout: int = 10,
 
 class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
     """Prevent urllib from following any redirect."""
+
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         return None  # do not follow
 
@@ -167,6 +178,7 @@ class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
 # ---------------------------------------------------------------------------
 # Feature 1: Cookie Security Audit
 # ---------------------------------------------------------------------------
+
 
 def _audit_cookies(headers: dict, is_https: bool) -> list[Finding]:
     findings: list[Finding] = []
@@ -185,40 +197,48 @@ def _audit_cookies(headers: dict, is_https: bool) -> list[Finding]:
         parts_lower = [p.strip().lower() for p in raw.split(";")]
 
         if "httponly" not in parts_lower:
-            findings.append(Finding(
-                header=f"Set-Cookie ({name})",
-                severity="MEDIUM",
-                status="BAD_VALUE",
-                value=raw[:120],
-                hint="Cookie is missing HttpOnly flag — accessible via JavaScript.",
-            ))
+            findings.append(
+                Finding(
+                    header=f"Set-Cookie ({name})",
+                    severity="MEDIUM",
+                    status="BAD_VALUE",
+                    value=raw[:120],
+                    hint="Cookie is missing HttpOnly flag — accessible via JavaScript.",
+                )
+            )
 
         if is_https and "secure" not in parts_lower:
-            findings.append(Finding(
-                header=f"Set-Cookie ({name})",
-                severity="HIGH",
-                status="BAD_VALUE",
-                value=raw[:120],
-                hint="Cookie missing Secure flag on HTTPS — can be sent over plain HTTP.",
-            ))
+            findings.append(
+                Finding(
+                    header=f"Set-Cookie ({name})",
+                    severity="HIGH",
+                    status="BAD_VALUE",
+                    value=raw[:120],
+                    hint="Cookie missing Secure flag on HTTPS — can be sent over plain HTTP.",
+                )
+            )
 
         samesite_part = next((p for p in parts_lower if p.startswith("samesite")), None)
         if samesite_part is None:
-            findings.append(Finding(
-                header=f"Set-Cookie ({name})",
-                severity="LOW",
-                status="BAD_VALUE",
-                value=raw[:120],
-                hint="Cookie has no SameSite attribute — susceptible to CSRF.",
-            ))
+            findings.append(
+                Finding(
+                    header=f"Set-Cookie ({name})",
+                    severity="LOW",
+                    status="BAD_VALUE",
+                    value=raw[:120],
+                    hint="Cookie has no SameSite attribute — susceptible to CSRF.",
+                )
+            )
         elif samesite_part == "samesite=none" and "secure" not in parts_lower:
-            findings.append(Finding(
-                header=f"Set-Cookie ({name})",
-                severity="HIGH",
-                status="BAD_VALUE",
-                value=raw[:120],
-                hint="SameSite=None requires Secure flag — otherwise cookie is rejected by modern browsers and insecure.",
-            ))
+            findings.append(
+                Finding(
+                    header=f"Set-Cookie ({name})",
+                    severity="HIGH",
+                    status="BAD_VALUE",
+                    value=raw[:120],
+                    hint="SameSite=None requires Secure flag — otherwise cookie is rejected by modern browsers and insecure.",
+                )
+            )
 
     return findings
 
@@ -226,6 +246,7 @@ def _audit_cookies(headers: dict, is_https: bool) -> list[Finding]:
 # ---------------------------------------------------------------------------
 # Feature 2: Advanced CSP Validation
 # ---------------------------------------------------------------------------
+
 
 def _parse_csp_directives(csp_value: str) -> dict:
     """Return dict {directive_name: [source, ...]} from CSP header value."""
@@ -251,68 +272,85 @@ def _audit_csp(headers: dict) -> list[Finding]:
     style_src = directives.get("style-src", directives.get("default-src", []))
 
     if "'unsafe-inline'" in script_src:
-        findings.append(Finding(
-            header="Content-Security-Policy",
-            severity="HIGH",
-            status="BAD_VALUE",
-            value=csp_value[:200],
-            hint="CSP: 'unsafe-inline' in script-src allows inline script execution — defeats XSS protection.",
-        ))
-
-    if "'unsafe-eval'" in script_src:
-        findings.append(Finding(
-            header="Content-Security-Policy",
-            severity="HIGH",
-            status="BAD_VALUE",
-            value=csp_value[:200],
-            hint="CSP: 'unsafe-eval' in script-src allows eval() — enables DOM-based XSS.",
-        ))
-
-    if "'unsafe-inline'" in style_src:
-        findings.append(Finding(
-            header="Content-Security-Policy",
-            severity="MEDIUM",
-            status="BAD_VALUE",
-            value=csp_value[:200],
-            hint="CSP: 'unsafe-inline' in style-src allows inline styles — risk of CSS injection.",
-        ))
-
-    if "default-src" not in directives and "script-src" not in directives:
-        findings.append(Finding(
-            header="Content-Security-Policy",
-            severity="HIGH",
-            status="BAD_VALUE",
-            value=csp_value[:200],
-            hint="CSP: neither default-src nor script-src defined — no script execution policy.",
-        ))
-
-    for src_list, directive_name in [(script_src, "script-src"), (directives.get("default-src", []), "default-src")]:
-        if "*" in src_list:
-            findings.append(Finding(
+        findings.append(
+            Finding(
                 header="Content-Security-Policy",
                 severity="HIGH",
                 status="BAD_VALUE",
                 value=csp_value[:200],
-                hint=f"CSP: wildcard '*' in {directive_name} allows loading scripts from any origin.",
-            ))
+                hint="CSP: 'unsafe-inline' in script-src allows inline script execution — defeats XSS protection.",
+            )
+        )
+
+    if "'unsafe-eval'" in script_src:
+        findings.append(
+            Finding(
+                header="Content-Security-Policy",
+                severity="HIGH",
+                status="BAD_VALUE",
+                value=csp_value[:200],
+                hint="CSP: 'unsafe-eval' in script-src allows eval() — enables DOM-based XSS.",
+            )
+        )
+
+    if "'unsafe-inline'" in style_src:
+        findings.append(
+            Finding(
+                header="Content-Security-Policy",
+                severity="MEDIUM",
+                status="BAD_VALUE",
+                value=csp_value[:200],
+                hint="CSP: 'unsafe-inline' in style-src allows inline styles — risk of CSS injection.",
+            )
+        )
+
+    if "default-src" not in directives and "script-src" not in directives:
+        findings.append(
+            Finding(
+                header="Content-Security-Policy",
+                severity="HIGH",
+                status="BAD_VALUE",
+                value=csp_value[:200],
+                hint="CSP: neither default-src nor script-src defined — no script execution policy.",
+            )
+        )
+
+    for src_list, directive_name in [
+        (script_src, "script-src"),
+        (directives.get("default-src", []), "default-src"),
+    ]:
+        if "*" in src_list:
+            findings.append(
+                Finding(
+                    header="Content-Security-Policy",
+                    severity="HIGH",
+                    status="BAD_VALUE",
+                    value=csp_value[:200],
+                    hint=f"CSP: wildcard '*' in {directive_name} allows loading scripts from any origin.",
+                )
+            )
 
     object_src = directives.get("object-src", None)
     if object_src is None:
-        findings.append(Finding(
-            header="Content-Security-Policy",
-            severity="MEDIUM",
-            status="BAD_VALUE",
-            value=csp_value[:200],
-            hint="CSP: object-src not defined — Flash/plugin injection possible via default-src fallback.",
-        ))
+        findings.append(
+            Finding(
+                header="Content-Security-Policy",
+                severity="MEDIUM",
+                status="BAD_VALUE",
+                value=csp_value[:200],
+                hint="CSP: object-src not defined — Flash/plugin injection possible via default-src fallback.",
+            )
+        )
     elif "*" in object_src:
-        findings.append(Finding(
-            header="Content-Security-Policy",
-            severity="MEDIUM",
-            status="BAD_VALUE",
-            value=csp_value[:200],
-            hint="CSP: object-src * allows unrestricted plugin/object embedding.",
-        ))
+        findings.append(
+            Finding(
+                header="Content-Security-Policy",
+                severity="MEDIUM",
+                status="BAD_VALUE",
+                value=csp_value[:200],
+                hint="CSP: object-src * allows unrestricted plugin/object embedding.",
+            )
+        )
 
     return findings
 
@@ -320,6 +358,7 @@ def _audit_csp(headers: dict) -> list[Finding]:
 # ---------------------------------------------------------------------------
 # Feature 3: CORS Header Analysis
 # ---------------------------------------------------------------------------
+
 
 def _audit_cors(url: str, headers: dict, timeout: int = 10) -> list[Finding]:
     """
@@ -336,42 +375,49 @@ def _audit_cors(url: str, headers: dict, timeout: int = 10) -> list[Finding]:
         return findings
 
     if acao == "*":
-        findings.append(Finding(
-            header="Access-Control-Allow-Origin",
-            severity="INFO",
-            status="FLAGGED",
-            value=acao,
-            hint="CORS: wildcard '*' allows any origin to read responses — acceptable for public APIs, dangerous for auth-bearing endpoints.",
-        ))
+        findings.append(
+            Finding(
+                header="Access-Control-Allow-Origin",
+                severity="INFO",
+                status="FLAGGED",
+                value=acao,
+                hint="CORS: wildcard '*' allows any origin to read responses — acceptable for public APIs, dangerous for auth-bearing endpoints.",
+            )
+        )
     else:
         # Check for origin reflection
         canary = "http://evil.com"
         try:
-            reflected_headers = fetch_headers(url, timeout=timeout,
-                                               extra_headers={"Origin": canary})
+            reflected_headers = fetch_headers(
+                url, timeout=timeout, extra_headers={"Origin": canary}
+            )
             reflected_acao = reflected_headers.get(
                 "Access-Control-Allow-Origin",
                 reflected_headers.get("access-control-allow-origin", ""),
             ).strip()
             if reflected_acao == canary:
-                findings.append(Finding(
-                    header="Access-Control-Allow-Origin",
-                    severity="MEDIUM",
-                    status="FLAGGED",
-                    value=reflected_acao,
-                    hint="CORS: server reflects arbitrary Origin header — combined with credentials this is a critical misconfiguration.",
-                ))
+                findings.append(
+                    Finding(
+                        header="Access-Control-Allow-Origin",
+                        severity="MEDIUM",
+                        status="FLAGGED",
+                        value=reflected_acao,
+                        hint="CORS: server reflects arbitrary Origin header — combined with credentials this is a critical misconfiguration.",
+                    )
+                )
         except Exception:
             pass  # reflection check is best-effort
 
     if acac == "true" and acao not in ("", "*"):
-        findings.append(Finding(
-            header="Access-Control-Allow-Credentials",
-            severity="HIGH",
-            status="FLAGGED",
-            value=f"ACAO={acao}, ACAC=true",
-            hint="CORS: Allow-Credentials: true with a specific origin allows cross-origin requests to send cookies/auth — HIGH risk if origin is attacker-controlled.",
-        ))
+        findings.append(
+            Finding(
+                header="Access-Control-Allow-Credentials",
+                severity="HIGH",
+                status="FLAGGED",
+                value=f"ACAO={acao}, ACAC=true",
+                hint="CORS: Allow-Credentials: true with a specific origin allows cross-origin requests to send cookies/auth — HIGH risk if origin is attacker-controlled.",
+            )
+        )
 
     return findings
 
@@ -380,11 +426,22 @@ def _audit_cors(url: str, headers: dict, timeout: int = 10) -> list[Finding]:
 # Feature 4: Cache-Control Leakage
 # ---------------------------------------------------------------------------
 
+
 def _looks_like_auth_endpoint(url: str, headers: dict) -> bool:
     """Heuristic: does this look like an authenticated/sensitive endpoint?"""
     url_lower = url.lower()
-    sensitive_paths = ("/api/", "/account", "/profile", "/dashboard",
-                       "/admin", "/user", "/me", "/auth", "/login", "/session")
+    sensitive_paths = (
+        "/api/",
+        "/account",
+        "/profile",
+        "/dashboard",
+        "/admin",
+        "/user",
+        "/me",
+        "/auth",
+        "/login",
+        "/session",
+    )
     if any(p in url_lower for p in sensitive_paths):
         return True
     # If the response sets cookies it's almost always auth-related
@@ -400,30 +457,36 @@ def _audit_cache_control(url: str, headers: dict) -> list[Finding]:
     has_auth_header = any(k.lower() == "authorization" for k in headers)
 
     if has_cookies and not cc:
-        findings.append(Finding(
-            header="Cache-Control",
-            severity="MEDIUM",
-            status="MISSING",
-            hint="Cache-Control missing on a response that sets cookies — intermediary caches may store session cookies.",
-        ))
+        findings.append(
+            Finding(
+                header="Cache-Control",
+                severity="MEDIUM",
+                status="MISSING",
+                hint="Cache-Control missing on a response that sets cookies — intermediary caches may store session cookies.",
+            )
+        )
 
     if cc and "no-store" not in cc and _looks_like_auth_endpoint(url, headers):
-        findings.append(Finding(
-            header="Cache-Control",
-            severity="LOW",
-            status="BAD_VALUE",
-            value=cc[:120],
-            hint="Cache-Control: no-store not set for an apparently authenticated endpoint — sensitive data may be cached.",
-        ))
+        findings.append(
+            Finding(
+                header="Cache-Control",
+                severity="LOW",
+                status="BAD_VALUE",
+                value=cc[:120],
+                hint="Cache-Control: no-store not set for an apparently authenticated endpoint — sensitive data may be cached.",
+            )
+        )
 
     if "public" in cc and (has_auth_header or _looks_like_auth_endpoint(url, headers)):
-        findings.append(Finding(
-            header="Cache-Control",
-            severity="MEDIUM",
-            status="BAD_VALUE",
-            value=cc[:120],
-            hint="Cache-Control: public on an endpoint that appears to require authentication — responses may be stored in shared caches.",
-        ))
+        findings.append(
+            Finding(
+                header="Cache-Control",
+                severity="MEDIUM",
+                status="BAD_VALUE",
+                value=cc[:120],
+                hint="Cache-Control: public on an endpoint that appears to require authentication — responses may be stored in shared caches.",
+            )
+        )
 
     return findings
 
@@ -432,24 +495,28 @@ def _audit_cache_control(url: str, headers: dict) -> list[Finding]:
 # Feature 5: Expanded Dangerous Headers (version-leak headers)
 # ---------------------------------------------------------------------------
 
+
 def _audit_version_leak_headers(headers: dict) -> list[Finding]:
     findings: list[Finding] = []
     for name in VERSION_LEAK_HEADERS:
         val = headers.get(name.lower(), "")
         if val and VERSION_PATTERN.search(val):
-            findings.append(Finding(
-                header=name,
-                severity="MEDIUM",
-                status="EXPOSED",
-                value=val[:120],
-                hint=f"'{name}' exposes version/build information — remove or sanitise this header.",
-            ))
+            findings.append(
+                Finding(
+                    header=name,
+                    severity="MEDIUM",
+                    status="EXPOSED",
+                    value=val[:120],
+                    hint=f"'{name}' exposes version/build information — remove or sanitise this header.",
+                )
+            )
     return findings
 
 
 # ---------------------------------------------------------------------------
 # Feature 6: HTTP→HTTPS Redirect Check
 # ---------------------------------------------------------------------------
+
 
 def _audit_https_redirect(url: str, timeout: int = 10) -> list[Finding]:
     """Only called when url starts with http://"""
@@ -459,31 +526,37 @@ def _audit_https_redirect(url: str, timeout: int = 10) -> list[Finding]:
     if status in (301, 302, 303, 307, 308):
         location = resp_headers.get("Location", resp_headers.get("location", ""))
         if not location.lower().startswith("https://"):
-            findings.append(Finding(
+            findings.append(
+                Finding(
+                    header="HTTP→HTTPS Redirect",
+                    severity="HIGH",
+                    status="FLAGGED",
+                    value=f"Redirects to: {location}",
+                    hint="HTTP redirect does not point to HTTPS — traffic can be intercepted.",
+                )
+            )
+    else:
+        findings.append(
+            Finding(
                 header="HTTP→HTTPS Redirect",
                 severity="HIGH",
-                status="FLAGGED",
-                value=f"Redirects to: {location}",
-                hint="HTTP redirect does not point to HTTPS — traffic can be intercepted.",
-            ))
-    else:
-        findings.append(Finding(
-            header="HTTP→HTTPS Redirect",
-            severity="HIGH",
-            status="MISSING",
-            hint="HTTP URL does not redirect to HTTPS (no 3xx response) — plaintext communication allowed.",
-        ))
+                status="MISSING",
+                hint="HTTP URL does not redirect to HTTPS (no 3xx response) — plaintext communication allowed.",
+            )
+        )
 
     # HSTS on plain HTTP is incorrect (and ignored by browsers)
     h_lower = {k.lower(): v for k, v in resp_headers.items()}
     if "strict-transport-security" in h_lower:
-        findings.append(Finding(
-            header="Strict-Transport-Security (HTTP)",
-            severity="MEDIUM",
-            status="FLAGGED",
-            value=h_lower["strict-transport-security"][:120],
-            hint="HSTS header sent over plain HTTP — browsers ignore it; it must only be sent over HTTPS.",
-        ))
+        findings.append(
+            Finding(
+                header="Strict-Transport-Security (HTTP)",
+                severity="MEDIUM",
+                status="FLAGGED",
+                value=h_lower["strict-transport-security"][:120],
+                hint="HSTS header sent over plain HTTP — browsers ignore it; it must only be sent over HTTPS.",
+            )
+        )
 
     return findings
 
@@ -492,8 +565,10 @@ def _audit_https_redirect(url: str, timeout: int = 10) -> list[Finding]:
 # Feature 7 & 8: Redirect-chain follower
 # ---------------------------------------------------------------------------
 
-def follow_redirect_chain(url: str, max_hops: int = 5,
-                           timeout: int = 10) -> list[tuple[int, str, dict]]:
+
+def follow_redirect_chain(
+    url: str, max_hops: int = 5, timeout: int = 10
+) -> list[tuple[int, str, dict]]:
     """
     Follow redirects manually, up to max_hops.
     Returns list of (status, url, headers) for each hop.
@@ -536,26 +611,34 @@ def _audit_redirect_chain(url: str, timeout: int = 10) -> list[Finding]:
 
         # Downgrade detection
         if prev_scheme == "https" and scheme == "http":
-            findings.append(Finding(
-                header="Redirect Downgrade",
-                severity="HIGH",
-                status="FLAGGED",
-                value=hop_url,
-                hint=f"Redirect chain downgrades HTTPS→HTTP at hop {i}: {hop_url}",
-            ))
+            findings.append(
+                Finding(
+                    header="Redirect Downgrade",
+                    severity="HIGH",
+                    status="FLAGGED",
+                    value=hop_url,
+                    hint=f"Redirect chain downgrades HTTPS→HTTP at hop {i}: {hop_url}",
+                )
+            )
         prev_scheme = scheme
 
         # Audit headers at each hop
         h_lower = {k.lower(): v for k, v in hdrs.items()}
         # Check for HSTS on intermediate hops (each HTTPS hop should send HSTS)
-        if scheme == "https" and "strict-transport-security" not in h_lower and i < len(hops) - 1:
-            findings.append(Finding(
-                header=f"HSTS (hop {i})",
-                severity="LOW",
-                status="MISSING",
-                value=hop_url,
-                hint=f"Intermediate HTTPS hop {i} missing HSTS header.",
-            ))
+        if (
+            scheme == "https"
+            and "strict-transport-security" not in h_lower
+            and i < len(hops) - 1
+        ):
+            findings.append(
+                Finding(
+                    header=f"HSTS (hop {i})",
+                    severity="LOW",
+                    status="MISSING",
+                    value=hop_url,
+                    hint=f"Intermediate HTTPS hop {i} missing HSTS header.",
+                )
+            )
 
     return findings
 
@@ -564,8 +647,10 @@ def _audit_redirect_chain(url: str, timeout: int = 10) -> list[Finding]:
 # Core audit function
 # ---------------------------------------------------------------------------
 
-def audit(url: str, timeout: int = 10,
-          check_redirect_chain: bool = False) -> list[Finding]:
+
+def audit(
+    url: str, timeout: int = 10, check_redirect_chain: bool = False
+) -> list[Finding]:
     is_https = url.lower().startswith("https://")
     headers_raw = fetch_headers(url, timeout=timeout)
     headers = {k.lower(): v for k, v in headers_raw.items()}
@@ -575,31 +660,48 @@ def audit(url: str, timeout: int = 10,
     for name, rule in REQUIRED_HEADERS.items():
         key = name.lower()
         if key not in headers:
-            findings.append(Finding(
-                header=name, severity=rule["severity"],
-                status="MISSING", hint=rule["hint"],
-            ))
+            findings.append(
+                Finding(
+                    header=name,
+                    severity=rule["severity"],
+                    status="MISSING",
+                    hint=rule["hint"],
+                )
+            )
         else:
             val = headers[key]
             if not rule["check"](val):
-                findings.append(Finding(
-                    header=name, severity=rule["severity"],
-                    status="BAD_VALUE", value=val, hint=rule["hint"],
-                ))
+                findings.append(
+                    Finding(
+                        header=name,
+                        severity=rule["severity"],
+                        status="BAD_VALUE",
+                        value=val,
+                        hint=rule["hint"],
+                    )
+                )
             else:
-                findings.append(Finding(
-                    header=name, severity="OK",
-                    status="PRESENT", value=val,
-                ))
+                findings.append(
+                    Finding(
+                        header=name,
+                        severity="OK",
+                        status="PRESENT",
+                        value=val,
+                    )
+                )
 
     # --- Dangerous / info-leaking headers (always flag) ---
     for name in DANGEROUS_HEADERS:
         if name.lower() in headers:
-            findings.append(Finding(
-                header=name, severity="MEDIUM",
-                status="EXPOSED", value=headers[name.lower()],
-                hint=f"Remove or obscure '{name}' to reduce fingerprinting.",
-            ))
+            findings.append(
+                Finding(
+                    header=name,
+                    severity="MEDIUM",
+                    status="EXPOSED",
+                    value=headers[name.lower()],
+                    hint=f"Remove or obscure '{name}' to reduce fingerprinting.",
+                )
+            )
 
     # --- Version-leak headers (flag only when value contains version string) ---
     findings.extend(_audit_version_leak_headers(headers))
@@ -632,11 +734,12 @@ def audit(url: str, timeout: int = 10,
 # Reporting
 # ---------------------------------------------------------------------------
 
+
 def print_report(url: str, findings: list[Finding], use_color: bool = True) -> None:
     c = SEVERITY_COLOR if use_color else {k: "" for k in SEVERITY_COLOR}
-    print(f"\n{'='*60}")
+    print(f"\n{'=' * 60}")
     print(f" Security Header Audit: {url}")
-    print(f"{'='*60}")
+    print(f"{'=' * 60}")
 
     counts: dict[str, int] = {"HIGH": 0, "MEDIUM": 0, "LOW": 0, "INFO": 0, "OK": 0}
     for f in findings:
@@ -652,12 +755,14 @@ def print_report(url: str, findings: list[Finding], use_color: bool = True) -> N
         if f.hint and sev != "OK":
             print(f"           Hint:  {f.hint}")
 
-    print(f"\n{'─'*60}")
-    print(f"  {c['HIGH']}HIGH: {counts['HIGH']}{c['RESET']}  "
-          f"{c['MEDIUM']}MEDIUM: {counts['MEDIUM']}{c['RESET']}  "
-          f"{c['LOW']}LOW: {counts['LOW']}{c['RESET']}  "
-          f"{c['INFO']}INFO: {counts['INFO']}{c['RESET']}  "
-          f"{c['OK']}OK: {counts['OK']}{c['RESET']}")
+    print(f"\n{'─' * 60}")
+    print(
+        f"  {c['HIGH']}HIGH: {counts['HIGH']}{c['RESET']}  "
+        f"{c['MEDIUM']}MEDIUM: {counts['MEDIUM']}{c['RESET']}  "
+        f"{c['LOW']}LOW: {counts['LOW']}{c['RESET']}  "
+        f"{c['INFO']}INFO: {counts['INFO']}{c['RESET']}  "
+        f"{c['OK']}OK: {counts['OK']}{c['RESET']}"
+    )
     print()
 
 
@@ -689,23 +794,35 @@ def _summary_counts(findings: list[Finding]) -> dict[str, int]:
 # CLI entry point
 # ---------------------------------------------------------------------------
 
+
 def main() -> None:
     parser = argparse.ArgumentParser(
         description="Audit HTTP security headers of a target URL."
     )
     # Positional URL is optional when --batch is used
-    parser.add_argument("url", nargs="?", default=None,
-                        help="Target URL (e.g. https://example.com)")
+    parser.add_argument(
+        "url", nargs="?", default=None, help="Target URL (e.g. https://example.com)"
+    )
     parser.add_argument("--json", action="store_true", help="Output as JSON")
     parser.add_argument("--no-color", action="store_true", help="Disable ANSI color")
-    parser.add_argument("--timeout", type=int, default=10,
-                        help="Request timeout in seconds (default: 10)")
+    parser.add_argument(
+        "--timeout",
+        type=int,
+        default=10,
+        help="Request timeout in seconds (default: 10)",
+    )
     # Feature 7: batch mode
-    parser.add_argument("--batch", metavar="FILE",
-                        help="File with one URL per line — scan each and print summary.")
+    parser.add_argument(
+        "--batch",
+        metavar="FILE",
+        help="File with one URL per line — scan each and print summary.",
+    )
     # Feature 8: redirect chain
-    parser.add_argument("--redirect-chain", action="store_true",
-                        help="Follow redirects (up to 5 hops) and audit headers at each hop.")
+    parser.add_argument(
+        "--redirect-chain",
+        action="store_true",
+        help="Follow redirects (up to 5 hops) and audit headers at each hop.",
+    )
     args = parser.parse_args()
 
     use_color = not args.no_color
@@ -715,7 +832,11 @@ def main() -> None:
     if args.batch:
         try:
             with open(args.batch, "r", encoding="utf-8") as fh:
-                urls = [line.strip() for line in fh if line.strip() and not line.startswith("#")]
+                urls = [
+                    line.strip()
+                    for line in fh
+                    if line.strip() and not line.startswith("#")
+                ]
         except OSError as e:
             print(f"[ERROR] Cannot open batch file: {e}", file=sys.stderr)
             sys.exit(1)
@@ -739,8 +860,9 @@ def main() -> None:
             url = "https://" + url
 
         try:
-            findings = audit(url, timeout=args.timeout,
-                             check_redirect_chain=args.redirect_chain)
+            findings = audit(
+                url, timeout=args.timeout, check_redirect_chain=args.redirect_chain
+            )
         except Exception as e:
             print(f"[ERROR] Could not reach {url}: {e}", file=sys.stderr)
             if args.batch:
@@ -760,18 +882,20 @@ def main() -> None:
 
     # ---- Batch summary ----
     if args.batch and not args.json:
-        print(f"\n{'='*60}")
+        print(f"\n{'=' * 60}")
         print(f"  BATCH SUMMARY — {len(all_results)} URL(s) scanned")
-        print(f"{'='*60}")
+        print(f"{'=' * 60}")
         for url, findings in all_results:
             cnts = _summary_counts(findings)
             high_col = c["HIGH"] if cnts["HIGH"] else c["OK"]
             print(f"  {url}")
-            print(f"    {high_col}HIGH:{cnts['HIGH']}{c['RESET']}  "
-                  f"{c['MEDIUM']}MEDIUM:{cnts['MEDIUM']}{c['RESET']}  "
-                  f"{c['LOW']}LOW:{cnts['LOW']}{c['RESET']}  "
-                  f"{c['INFO']}INFO:{cnts['INFO']}{c['RESET']}  "
-                  f"{c['OK']}OK:{cnts['OK']}{c['RESET']}")
+            print(
+                f"    {high_col}HIGH:{cnts['HIGH']}{c['RESET']}  "
+                f"{c['MEDIUM']}MEDIUM:{cnts['MEDIUM']}{c['RESET']}  "
+                f"{c['LOW']}LOW:{cnts['LOW']}{c['RESET']}  "
+                f"{c['INFO']}INFO:{cnts['INFO']}{c['RESET']}  "
+                f"{c['OK']}OK:{cnts['OK']}{c['RESET']}"
+            )
         total_high = sum(_summary_counts(f)["HIGH"] for _, f in all_results)
         total_medium = sum(_summary_counts(f)["MEDIUM"] for _, f in all_results)
         print(f"\n  Total HIGH: {total_high}  Total MEDIUM: {total_medium}")
