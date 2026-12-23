@@ -1,10 +1,14 @@
 # HTTP Security Header Auditor
 
+> ***Every Header Tells a Story.***
+
 [![CI](https://github.com/G4MEOVER18/http-header-auditor/actions/workflows/python-lint.yml/badge.svg)](https://github.com/G4MEOVER18/http-header-auditor/actions/workflows/python-lint.yml)
 
 Ein schnelles Python-3-Tool zum Prüfen von HTTP-Sicherheitsheadern — ohne externe Abhängigkeiten, komplett auf Basis der Python-Standardbibliothek (`urllib`, `ssl`, `json`).
 
 ## Was wird geprüft
+
+> *The Truth Between the Lines.*
 
 ### Pflicht-Header
 | Header | Schweregrad | Was geprüft wird |
@@ -75,3 +79,7 @@ MIT License — Copyright (c) 2026 Yanis Ameseder
 
 **Kontakt:** [g4me.over.18@gmail.com](mailto:g4me.over.18@gmail.com)
 **PayPal:** [paypal.me/Freakbank1](https://paypal.me/Freakbank1)
+
+---
+
+<p align="center"><em>Security Starts at the Surface.</em></p>
